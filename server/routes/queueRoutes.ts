@@ -92,8 +92,24 @@ export function createQueueRouter(options: QueueRouterOptions): Router {
     });
   });
 
+  const ensureQueueTargetDevice = (reqDid?: string) => {
+    const status = queueEngine.getStatus();
+    if (!status.targetDid || reqDid) {
+      const targetDev = options.getTargetDevice(reqDid);
+      if (targetDev?.did) {
+        queueEngine.syncCurrentSong(
+          status.currentSong || ({ id: 'song-1', title: '未知曲目', artist: '未知歌手', duration: 180 } as any),
+          targetDev.did,
+          undefined,
+          targetDev.name
+        );
+      }
+    }
+  };
+
   // Next song in active queue
   router.post('/next', async (req: Request, res: Response) => {
+    ensureQueueTargetDevice(req.body?.did);
     const result = await queueEngine.next(true);
     res.json({
       success: result.success,
@@ -105,6 +121,7 @@ export function createQueueRouter(options: QueueRouterOptions): Router {
 
   // Previous song in active queue
   router.post('/prev', async (req: Request, res: Response) => {
+    ensureQueueTargetDevice(req.body?.did);
     const result = await queueEngine.prev();
     res.json({
       success: result.success,
@@ -116,6 +133,7 @@ export function createQueueRouter(options: QueueRouterOptions): Router {
 
   // Jump to specific index in queue
   router.post('/jump', async (req: Request, res: Response) => {
+    ensureQueueTargetDevice(req.body?.did);
     const { index } = req.body;
     const result = await queueEngine.jumpTo(Number(index) || 0);
     res.json({

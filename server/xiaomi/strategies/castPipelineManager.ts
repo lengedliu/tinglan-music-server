@@ -57,6 +57,10 @@ export class CastPipelineManager {
       const repoProfiles = deviceStrategyRepository.getAllProfiles();
       if (repoProfiles.length > 0) {
         for (const rp of repoProfiles) {
+          if (rp.preferredProtocol === 'Voice_Directive_Fallback') {
+            deviceStrategyRepository.resetProfile(rp.deviceDid);
+            continue;
+          }
           this.deviceProfiles.set(rp.deviceDid, {
             deviceId: rp.deviceDid,
             deviceName: rp.deviceName,
@@ -76,8 +80,13 @@ export class CastPipelineManager {
       }
 
       const list = JsonStore.readJson<DeviceStrategyProfile[]>(this.profilesFile, []);
+      let sanitizedDiskCache = false;
       if (Array.isArray(list)) {
         for (const item of list) {
+          if (item && item.preferredStrategy === 'Voice_Directive_Fallback') {
+            sanitizedDiskCache = true;
+            continue;
+          }
           if (item && item.deviceId && !this.deviceProfiles.has(item.deviceId)) {
             this.deviceProfiles.set(item.deviceId, {
               totalCalls: item.totalCalls || 0,
@@ -88,6 +97,9 @@ export class CastPipelineManager {
             });
           }
         }
+      }
+      if (sanitizedDiskCache) {
+        this.persistProfiles();
       }
       console.log(`[CastPipelineManager] 📊 已成功装载 ${this.deviceProfiles.size} 个音箱投播自愈策略画像.`);
     } catch (err: any) {
@@ -113,6 +125,7 @@ export class CastPipelineManager {
   }
 
   public setPreferredStrategy(deviceId: string, strategyName: string, deviceName?: string, model?: string, latencyMs?: number) {
+    if (strategyName === 'Voice_Directive_Fallback') return;
     const existing = this.deviceProfiles.get(deviceId) || {
       deviceId,
       deviceName,
@@ -207,8 +220,14 @@ export class CastPipelineManager {
 
     const isDegraded = Boolean(profile?.degradedUntil && Date.now() <= profile.degradedUntil);
 
-    // Fast-Path Heuristic 1: Verified historical preferred strategy
-    if (profile && profile.preferredStrategy && !isDegraded && profile.failStreak < 2) {
+    // Fast-Path Heuristic 1: Verified historical preferred strategy (never fast-path Voice_Directive_Fallback)
+    if (
+      profile &&
+      profile.preferredStrategy &&
+      profile.preferredStrategy !== 'Voice_Directive_Fallback' &&
+      !isDegraded &&
+      profile.failStreak < 2
+    ) {
       const preferredIdx = applicable.findIndex((s) => s.name === profile.preferredStrategy);
       if (preferredIdx > 0) {
         const [preferred] = applicable.splice(preferredIdx, 1);
@@ -261,8 +280,10 @@ export class CastPipelineManager {
         if (res && res.success) {
           console.log(`[CastPipelineManager] ✅ Pipeline succeeded via [${strategy.name}] for "${ctx.targetDevice.name}" in ${elapsedMs}ms`);
 
-          // Record and remember successful strategy for fast-path next time with telemetry
-          this.setPreferredStrategy(devId, strategy.name, ctx.targetDevice.name, ctx.targetDevice.model, elapsedMs);
+          // Record and remember successful strategy for fast-path next time with telemetry (excluding voice fallback)
+          if (strategy.name !== 'Voice_Directive_Fallback') {
+            this.setPreferredStrategy(devId, strategy.name, ctx.targetDevice.name, ctx.targetDevice.model, elapsedMs);
+          }
 
           return res;
         } else {
@@ -270,7 +291,7 @@ export class CastPipelineManager {
           this.recordStrategyFailure(devId, strategy.name, 'Strategy reported unsuccessful result');
         }
       } catch (err: any) {
-        console.warn(`[CastPipelineManager] Strategy [${strategy.name}] failed:`, err.message);
+        console.warn(`[CastStrategy][${strategy.name}] failed:`, err.message);
         this.recordStrategyFailure(devId, strategy.name, err.message);
       }
     }

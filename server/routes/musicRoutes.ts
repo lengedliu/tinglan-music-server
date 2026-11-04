@@ -11,6 +11,7 @@ import { fingerprintCacheRepository } from '../core/repositories/fingerprintCach
 import { resumePointRepository } from '../core/repositories/resumePointRepository.js';
 import { appEventBus } from '../core/eventBus.js';
 import { isAuthRequiredForRequest } from '../core/security.js';
+import { Playlist } from '../core/playlistEngine.js';
 
 export interface SongsRouterOptions {
   getSongs: () => any[];

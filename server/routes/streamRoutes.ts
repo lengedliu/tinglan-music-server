@@ -105,6 +105,12 @@ export function createStreamRouter(options: StreamRouterOptions) {
     };
   }
 
+  function notifySpeakerConnected(event: { clientIp: string; songId: string; userAgent: string; status: number; timeMs: number; isBrowser?: boolean }) {
+    for (const cb of streamConsumerCallbacks) {
+      try { cb(event); } catch {}
+    }
+  }
+
   function notifyStreamConsumed(event: { clientIp: string; songId: string; userAgent: string; status: number; timeMs: number; isBrowser?: boolean; startByte?: number; range?: string; duration?: number }) {
     for (const cb of streamConsumerCallbacks) {
       try { cb(event); } catch {}
@@ -122,7 +128,7 @@ export function createStreamRouter(options: StreamRouterOptions) {
   async function waitForStreamConsumption(
     targetIp?: string,
     songId?: string,
-    timeoutMs: number = 3500
+    timeoutMs: number = 5000
   ): Promise<{ consumed: boolean; latencyMs?: number; event?: any }> {
     const startTime = Date.now();
     const cleanSong = (songId || '').replace(/\.(mp3|flac|wav|m4a|aac|ogg|opus)$/i, '').toLowerCase();
@@ -468,6 +474,16 @@ export function createStreamRouter(options: StreamRouterOptions) {
         if (!isBrowserClient && clientIp && clientIp !== '127.0.0.1' && clientIp !== 'localhost') {
           activeStreamIps.add(clientIp);
         }
+        if (!isBrowserClient) {
+          notifySpeakerConnected({
+            clientIp,
+            songId: String(songId),
+            userAgent,
+            status: 200,
+            timeMs: Date.now(),
+            isBrowser: false
+          });
+        }
 
         const rangeHeader = req.headers.range;
         if (rangeHeader) {
@@ -796,7 +812,21 @@ export function createStreamRouter(options: StreamRouterOptions) {
       (miotConfig.activeDeviceId ? xiaomiDevices.find((d: any) => d.did === miotConfig.activeDeviceId) : null);
     const resolvedModel = matchedDev?.model || 'wifispeaker';
 
-    const seekTimeSec = Math.max(0, Math.floor(Number(req.query.t || 0)));
+    const seekTimeSec = Math.max(0, Math.floor(Number(req.query.t || req.query.seek || 0)));
+
+    if (!isBrowserClient) {
+      if (clientIp && clientIp !== '127.0.0.1' && clientIp !== 'localhost') {
+        activeStreamIps.add(clientIp);
+      }
+      notifySpeakerConnected({
+        clientIp,
+        songId: String(songId),
+        userAgent,
+        status: 200,
+        timeMs: Date.now(),
+        isBrowser: false
+      });
+    }
 
     // Transcode non-MP3 files on demand, or live-seek when ?t= is specified and FFmpeg is available
     if (matchedExt !== '.mp3' || (seekTimeSec > 0 && options.audioTranscoder.isAvailable())) {

@@ -23,6 +23,7 @@ export interface BootstrapOptions {
   activeStreamIps: any;
   serverPort: number;
   jwtSecret: string;
+  waitForStreamConsumption?: (targetIp?: string, songId?: string, timeoutMs?: number) => Promise<{ consumed: boolean; latencyMs?: number; event?: any }>;
 }
 
 export function restoreSessionAndDevicesOnStartup(options: BootstrapOptions): void {
@@ -150,7 +151,7 @@ export function restoreSessionAndDevicesOnStartup(options: BootstrapOptions): vo
 }
 
 export function bindVoiceCommandCallbacks(options: BootstrapOptions): void {
-  const { getMiotConfig, saveMiotConfig, serverPort, jwtSecret, activeStreamIps } = options;
+  const { getMiotConfig, saveMiotConfig, serverPort, jwtSecret, activeStreamIps, waitForStreamConsumption } = options;
 
   voiceCommandService.bindCallbacks({
     getSongs: () => musicRepository.getAllSongs() as any,
@@ -168,7 +169,8 @@ export function bindVoiceCommandCallbacks(options: BootstrapOptions): void {
         saveMiotConfigFn: (cfg) => saveMiotConfig(cfg),
         serverPort,
         jwtSecret,
-        activeStreamIps
+        activeStreamIps,
+        waitForStreamConsumption
       });
       return res.success;
     },

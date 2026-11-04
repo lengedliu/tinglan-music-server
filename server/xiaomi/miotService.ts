@@ -162,8 +162,6 @@ export function sanitizeDevice(dev: any, isTranscoding = false) {
     deviceState,
     hardware: dev.hardware,
     status: {
-      playing: isPlayingMerged,
-      volume: volumeMerged,
       muted: false,
       updatedAt: new Date().toISOString(),
       ...(dev.status || {}),
@@ -1008,6 +1006,20 @@ export function ensureValidActiveDeviceId(miotConfig: any, saveConfigFn: (cfg: a
   }
 }
 
+let lastVerifiedLanHost = '';
+
+export function setLastVerifiedLanHost(host: string) {
+  if (!host) return;
+  const trimmed = host.replace(/\/$/, '');
+  if (!trimmed.includes('localhost') && !trimmed.includes('127.0.0.1') && /^https?:\/\//i.test(trimmed)) {
+    lastVerifiedLanHost = trimmed;
+  }
+}
+
+export function getLastVerifiedLanHost(): string {
+  return lastVerifiedLanHost;
+}
+
 export interface DispatchCastOptions {
   song: any;
   targetDid: string;
@@ -1017,7 +1029,7 @@ export interface DispatchCastOptions {
   serverPort: number;
   jwtSecret: string;
   activeStreamIps: any;
-  waitForStreamConsumption?: (timeoutMs?: number) => Promise<boolean>;
+  waitForStreamConsumption?: (targetIp?: string, songId?: string, timeoutMs?: number) => Promise<{ consumed: boolean; latencyMs?: number; event?: any }>;
 }
 
 export async function dispatchCastSongDirectly(options: DispatchCastOptions): Promise<{ success: boolean; message?: string; error?: string }> {
@@ -1054,15 +1066,20 @@ export async function dispatchCastSongDirectly(options: DispatchCastOptions): Pr
 
   let baseHost = (miotConfig.serverHost && miotConfig.serverHost.startsWith('http'))
     ? miotConfig.serverHost.replace(/\/$/, '')
-    : (primaryLanIp ? `http://${primaryLanIp}:${serverPort}` : `http://localhost:${serverPort}`);
+    : (primaryLanIp ? `http://${primaryLanIp}:${serverPort}` : (lastVerifiedLanHost || `http://localhost:${serverPort}`));
 
   const isLoopback = baseHost.includes('localhost') || baseHost.includes('127.0.0.1');
-  if (isLoopback && primaryLanIp) {
-    baseHost = `http://${primaryLanIp}:${serverPort}`;
+  if (isLoopback) {
+    if (primaryLanIp) {
+      baseHost = `http://${primaryLanIp}:${serverPort}`;
+    } else if (lastVerifiedLanHost) {
+      baseHost = lastVerifiedLanHost;
+    }
   }
   if (targetDevice.ip && baseHost.includes(targetDevice.ip) && primaryLanIp && primaryLanIp !== targetDevice.ip) {
     baseHost = `http://${primaryLanIp}:${serverPort}`;
   }
+  setLastVerifiedLanHost(baseHost);
 
   const rawId = (song.id || 'song-1').toString();
   const cleanSongId = rawId.replace(/\.(mp3|wav|flac|m4a|aac|ogg|opus|ape)$/i, '');

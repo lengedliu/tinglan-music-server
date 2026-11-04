@@ -400,7 +400,12 @@ export class QueueEngine extends EventEmitter {
       }
     }
 
-    if (!isLive) {
+    if (!dispatchRes.success && this.castDispatcher && this.targetDid) {
+      console.warn(`[QueueEngine] ⚠️ 歌单起始曲目《${song.title}》投播未确认成功，暂停自动切歌计时器以防空转循环`);
+      this.isPlaying = false;
+      this.clearTimer();
+      this.stopHeartbeat();
+    } else if (!isLive) {
       // Schedule auto advance based on duration + safety buffer
       this.scheduleAutoAdvance(this.currentDuration);
       this.startHeartbeat();
@@ -819,7 +824,12 @@ export class QueueEngine extends EventEmitter {
       };
     }
 
-    if (!isLive) {
+    if (!dispatchRes.success && this.castDispatcher && this.targetDid) {
+      console.warn(`[QueueEngine] ⚠️ 切歌至《${song.title}》投播未确认成功，暂停自动切歌计时器以防连续空转`);
+      this.isPlaying = false;
+      this.clearTimer();
+      this.stopHeartbeat();
+    } else if (!isLive) {
       this.scheduleAutoAdvance(this.currentDuration);
       this.startHeartbeat();
     } else {

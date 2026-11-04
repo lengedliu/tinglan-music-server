@@ -1387,18 +1387,24 @@ export default function App() {
       timeActions.setDuration(nextSong.duration || 200);
       setIsPlaying(true);
       if (audioRef.current) audioRef.current.pause();
-      apiFetch('/api/queue/next', { method: 'POST' })
+      apiFetch('/api/queue/next', { method: 'POST', body: JSON.stringify({ did: activeDevice?.did }) })
         .then(r => r.json())
         .then(res => {
           if (!res || !res.success) {
-            castSongToDevice(nextSong, activeDevice, queue);
+            if (res?.message === '播放队列为空' || !res?.data?.queue?.length) {
+              castSongToDevice(nextSong, activeDevice, queue);
+            } else {
+              setIsPlaying(false);
+              showToast('切歌投播未响应', res?.message || res?.error || '请检查音箱网络或连接状态', 'error');
+            }
           } else if (res.song) {
             setCurrentSong(res.song);
             timeActions.setDuration(res.song.duration || 200);
           }
         })
         .catch(() => {
-          castSongToDevice(nextSong, activeDevice, queue);
+          setIsPlaying(false);
+          showToast('切歌请求异常', '无法连接至队列服务，请稍后重试', 'error');
         });
     } else {
       // Route 'Next' to local browser audio
@@ -1440,18 +1446,24 @@ export default function App() {
       timeActions.setDuration(prevSong.duration || 200);
       setIsPlaying(true);
       if (audioRef.current) audioRef.current.pause();
-      apiFetch('/api/queue/prev', { method: 'POST' })
+      apiFetch('/api/queue/prev', { method: 'POST', body: JSON.stringify({ did: activeDevice?.did }) })
         .then(r => r.json())
         .then(res => {
           if (!res || !res.success) {
-            castSongToDevice(prevSong, activeDevice, queue);
+            if (res?.message === '播放队列为空' || !res?.data?.queue?.length) {
+              castSongToDevice(prevSong, activeDevice, queue);
+            } else {
+              setIsPlaying(false);
+              showToast('切歌投播未响应', res?.message || res?.error || '请检查音箱网络或连接状态', 'error');
+            }
           } else if (res.song) {
             setCurrentSong(res.song);
             timeActions.setDuration(res.song.duration || 200);
           }
         })
         .catch(() => {
-          castSongToDevice(prevSong, activeDevice, queue);
+          setIsPlaying(false);
+          showToast('切歌请求异常', '无法连接至队列服务，请稍后重试', 'error');
         });
     } else {
       // Route 'Prev' to local browser audio

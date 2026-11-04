@@ -9,6 +9,7 @@ export interface Playlist {
   createdAt: string;
   isShared?: boolean;
   ownerUserId?: string;
+  songCount?: number;
 }
 
 export type PlayMode = 'sequence' | 'loop' | 'single' | 'shuffle';

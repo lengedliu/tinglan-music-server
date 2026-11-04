@@ -251,11 +251,29 @@ export class VoiceCommandService {
   private lastSeenQuery = '';
   private lastSeenQueryTime = 0;
   private recentCommands: Map<string, number> = new Map();
+  private systemDispatchedQueries: Map<string, number> = new Map();
 
   // Adaptive polling state
   private lastDialogueDetectedTime = 0;
   private burstPollingUntil = 0;
   private currentActualIntervalMs = 2500;
+
+  /**
+   * Register a query string that was programmatically dispatched by the server (e.g. siid=7, aiid=4)
+   * so the cloud conversation poller / WebSocket listener will not mistake it for a user voice command.
+   */
+  public markSystemDispatchedQuery(queryText: string) {
+    const clean = String(queryText || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^[，。！？!?~\s]+|[，。！？!?~\s]+$/g, '');
+    if (!clean) return;
+    const now = Date.now();
+    this.systemDispatchedQueries.set(clean, now);
+    for (const [k, ts] of this.systemDispatchedQueries.entries()) {
+      if (now - ts > 30000) this.systemDispatchedQueries.delete(k);
+    }
+  }
 
   // External bindings provided by server.ts
   private getSongsFn: (() => Song[]) | null = null;
@@ -857,6 +875,18 @@ export class VoiceCommandService {
       .trim();
 
     if (!cleanQuery) cleanQuery = rawQuery;
+
+    // 1.1 Check if this query was dispatched by our own system (siid=7, aiid=4) within the last 30s
+    if (source !== 'test_manual') {
+      const nowCheck = Date.now();
+      const rawKey = rawQuery.trim().toLowerCase();
+      const cleanKey = cleanQuery.trim().toLowerCase();
+      const dispatchedTs = this.systemDispatchedQueries.get(rawKey) || this.systemDispatchedQueries.get(cleanKey);
+      if (dispatchedTs && (nowCheck - dispatchedTs < 30000)) {
+        console.log(`[VoiceCommandService] 🛡️ 识别到系统自发语音指令回声，已自动豁免拦截: “${rawQuery}” (来源: ${source})`);
+        return { matched: false, summary: '系统自发语音指令回声，已自动豁免拦截' };
+      }
+    }
 
     // Check Voice Slang Dictionary (黑话/同音字/别名库) transformation
     let slangApplied = false;

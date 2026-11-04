@@ -20,6 +20,9 @@ export interface Song {
   isLiveStream?: boolean;
   source?: 'local' | 'uploaded' | 'sample' | 'nas';
   localFilename?: string;
+  audioUrl?: string;
+  playCount?: number;
+  lastPlayedAt?: number;
   lyrics?: string;
   replayGain?: {
     trackGainDb?: number;

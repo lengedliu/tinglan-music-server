@@ -220,7 +220,7 @@ export class XiaomiAdapter {
         return true;
       }
       console.log(`[XiaomiAdapter] [${tierName}] 控制指令已下发，正在进行音频流消费检测 (等待服务器收到音箱 GET /api/stream/ 请求)...`);
-      const verifyRes = await options.waitForStreamConsumption(targetDevice.ip, cleanSongId, 3500);
+      const verifyRes = await options.waitForStreamConsumption(targetDevice.ip, cleanSongId, 5000);
       if (verifyRes.consumed) {
         console.log(`[XiaomiAdapter] [${tierName}] ✅ 【真成功确认】音箱 ${targetDevice.name} (${targetDevice.ip || 'LAN'}) 已实际建立连接拉取音频流并开始解码播放 (响应耗时: ${verifyRes.latencyMs || 0}ms)!`);
         steps.push({
@@ -232,7 +232,7 @@ export class XiaomiAdapter {
         });
         return true;
       } else {
-        console.warn(`[XiaomiAdapter] [${tierName}] ⚠️ 【未消费/假成功】控制协议返回成功，但 3.5 秒内服务器并未收到音箱拉取音频流的 GET 请求。判定为假成功，自动降级到下一通道...`);
+        console.warn(`[XiaomiAdapter] [${tierName}] ⚠️ 【未消费/假成功】控制协议返回成功，但 5 秒内服务器并未收到音箱拉取音频流的 GET 请求。判定为假成功，自动降级到下一通道...`);
         steps.push({
           timestamp: nowStr(),
           step: `${tierName}_STREAM_TIMEOUT`,

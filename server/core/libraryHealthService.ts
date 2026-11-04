@@ -550,6 +550,8 @@ export class LibraryHealthService {
         artist: cleanArtist || '群星',
         album: options.album || `${cleanTitle || query} · 精选特辑`,
         duration: targetDuration || 210,
+        url: '',
+        isFavorite: false,
         coverUrl: this.pickGenreCover('pop', cleanTitle + cleanArtist),
         genre: 'Pop / Hi-Fi Master',
         year: new Date().getFullYear()

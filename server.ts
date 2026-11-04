@@ -300,7 +300,8 @@ taskSchedulerEngine.setHandlers({
       saveMiotConfigFn: (cfg) => persistMiotConfig(cfg),
       serverPort: PORT,
       jwtSecret: JWT_SECRET,
-      activeStreamIps
+      activeStreamIps,
+      waitForStreamConsumption: (ip, sId, tMs) => waitForStreamConsumption(ip, sId, tMs)
     });
     return res.success;
   },
@@ -500,7 +501,8 @@ automationService.registerActionHandler(async (scene, context) => {
           },
           serverPort: PORT,
           jwtSecret: JWT_SECRET,
-          activeStreamIps
+          activeStreamIps,
+          waitForStreamConsumption: (ip, sId, tMs) => waitForStreamConsumption(ip, sId, tMs)
         });
         results.push(`${dev.name}: ${castRes.success ? '电台伴听流推流成功' : '电台播放指令已投送'}`);
       } catch (e: any) {
@@ -1246,7 +1248,8 @@ async function startServer() {
         saveMiotConfig: (cfg) => persistMiotConfig(cfg),
         activeStreamIps,
         serverPort: PORT,
-        jwtSecret: JWT_SECRET
+        jwtSecret: JWT_SECRET,
+        waitForStreamConsumption: (ip, sId, tMs) => waitForStreamConsumption(ip, sId, tMs)
       });
 
       // Start Real-time Music Directory Auto-Watcher

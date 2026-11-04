@@ -38,7 +38,8 @@ import {
   testTcpConnection,
   testMiioConnection,
   ensureValidActiveDeviceId,
-  dispatchCastSongDirectly
+  dispatchCastSongDirectly,
+  setLastVerifiedLanHost
 } from '../xiaomi/miotService.js';
 
 export interface MiotRouterOptions {
@@ -1350,6 +1351,7 @@ export function createMiotRouter(options: MiotRouterOptions): Router {
       }
     }
     const resolvedServerHost = baseHost;
+    setLastVerifiedLanHost(baseHost);
 
     const streamToken = generateStreamToken(cleanSongId);
     const seekParam = (typeof req.body.seekSeconds === 'number' && req.body.seekSeconds > 0)
