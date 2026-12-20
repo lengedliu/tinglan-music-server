@@ -1400,11 +1400,17 @@ export function createMiotRouter(options: MiotRouterOptions): Router {
     const responseTimeMs = Date.now() - startTime;
     const nowTime = new Date().toLocaleTimeString();
 
+    const streamConsumed = Boolean(
+      isSuccess &&
+      Array.isArray(castResult.steps) &&
+      castResult.steps.some((s: any) => s.step && String(s.step).endsWith('_STREAM_CONSUMED') && s.status === 'OK')
+    );
+
     const stages = [
       { stage: 'COMMAND_SENT' as const, label: '指令发送成功', success: true, timestamp: nowTime },
       { stage: 'DEVICE_ACK' as const, label: isSuccess ? `音箱响应成功 (${castResult.protocol})` : '指令被拒绝', success: isSuccess, timestamp: nowTime },
-      { stage: 'STREAM_CONNECTED' as const, label: '等待音箱拉取音频流', success: false, pending: true, timestamp: nowTime },
-      { stage: 'PLAYING' as const, label: '等待音箱解码播放', success: false, pending: true, timestamp: nowTime }
+      { stage: 'STREAM_CONNECTED' as const, label: streamConsumed ? '音箱已拉取音频流' : '等待音箱拉取音频流', success: streamConsumed, pending: isSuccess && !streamConsumed, timestamp: nowTime },
+      { stage: 'PLAYING' as const, label: streamConsumed ? '音箱已开始解码播放' : '等待音箱解码播放', success: streamConsumed, pending: isSuccess && !streamConsumed, timestamp: nowTime }
     ];
 
     if (isSuccess) {
@@ -1583,241 +1589,133 @@ export function createMiotRouter(options: MiotRouterOptions): Router {
     }
 
     const miotConfig = getMiotConfig();
+    const callMinaFn = (path: string, method: string, msg: any, tDid?: string, retry = 0) =>
+      callMinaCloudApi(path, method, msg, tDid, retry, miotConfig, setMiotConfig);
+    const sendMiioFn = (ip: string, token: string, method: string, params: any, timeoutMs = 2000) =>
+      sendMiioCommand(ip, token, method, params, timeoutMs);
+
     let detail = '';
-    let cloudResult: any = null;
-    let localMiioResult: any = null;
-
-    const activeMicoToken = miotConfig.micoServiceToken || (miotConfig.isMicoValid ? miotConfig.serviceToken : undefined);
-    const cloudAuth = buildMiotCloudAuth(miotConfig) || undefined;
-
-    const dispatchAction = async (miioMethod: string, miioParams: any[], siid: number, aiid: number, inArgs: any[] = [], minaAction?: { path: string; method: string; msg: any }) => {
-      const tasks: Promise<any>[] = [];
-
-      if (targetDevice.ip && (action === 'pause' || action === 'stop')) {
-        tasks.push(
-          dlnaEngine.pause(targetDevice.ip)
-            .then(res => {
-              if (res.success) localMiioResult = { success: true, protocol: 'DLNA' };
-              return res;
-            })
-            .catch(() => ({ success: false }))
-        );
-      }
-
-      if (targetDevice.token && targetDevice.ip) {
-        tasks.push(
-          sendMiioCommand(targetDevice.ip, targetDevice.token, miioMethod, miioParams, 1200)
-            .then(res => {
-              if (res.success) localMiioResult = res;
-              return res;
-            })
-            .catch(() => ({ success: false }))
-        );
-      }
-
-      if (cloudAuth) {
-        tasks.push(
-          miotRpcEngine.executeAction(targetDevice, siid, aiid, inArgs, cloudAuth)
-            .then(res => {
-              if (res.code === 0) {
-                cloudResult = { success: true, data: res.result };
-              }
-              return res;
-            })
-            .catch(() => ({ code: -1 }))
-        );
-      }
-
-      if (minaAction && miotConfig.isLoggedIn && activeMicoToken && miotConfig.userId) {
-        tasks.push(
-          callMinaCloudApi(minaAction.path, minaAction.method, minaAction.msg, targetDevice.did, 0, miotConfig, setMiotConfig)
-            .then(res => {
-              if (res.success && !cloudResult?.success) {
-                cloudResult = res;
-              }
-              return res;
-            })
-            .catch(() => ({ success: false }))
-        );
-      }
-
-      if (tasks.length > 0) {
-        await Promise.allSettled(tasks);
-      }
-    };
-
-    const dispatchProperty = async (miioMethod: string, miioParams: any[], siid: number, piid: number, propVal: any, minaAction?: { path: string; method: string; msg: any }) => {
-      const tasks: Promise<any>[] = [];
-
-      if (targetDevice.token && targetDevice.ip) {
-        tasks.push(
-          sendMiioCommand(targetDevice.ip, targetDevice.token, miioMethod, miioParams, 1200)
-            .then(res => {
-              if (res.success) localMiioResult = res;
-              return res;
-            })
-            .catch(() => ({ success: false }))
-        );
-      }
-
-      if (cloudAuth) {
-        tasks.push(
-          miotRpcEngine.setProperty(targetDevice, siid, piid, propVal, cloudAuth)
-            .then(res => {
-              if (res.code === 0) {
-                cloudResult = { success: true, data: res.result };
-              }
-              return res;
-            })
-            .catch(() => ({ code: -1 }))
-        );
-      }
-
-      if (minaAction && miotConfig.isLoggedIn && activeMicoToken && miotConfig.userId) {
-        tasks.push(
-          callMinaCloudApi(minaAction.path, minaAction.method, minaAction.msg, targetDevice.did, 0, miotConfig, setMiotConfig)
-            .then(res => {
-              if (res.success && !cloudResult?.success) {
-                cloudResult = res;
-              }
-              return res;
-            })
-            .catch(() => ({ success: false }))
-        );
-      }
-
-      if (tasks.length > 0) {
-        await Promise.allSettled(tasks);
-      }
-    };
+    let opSuccess = false;
+    let opProtocol = '';
 
     switch (action) {
       case 'play':
-        (targetDevice as any).status.playing = true;
-        detail = '已发送播放指令';
-        if (queueEngine.getStatus().targetDid === targetDevice.did) {
-          queueEngine.resume();
-        }
-        await dispatchAction(
-          'player_play_operation', ['play'],
-          3, 2, [],
-          { path: 'mediaplayer', method: 'player_play_operation', msg: { action: 'play' } }
-        );
-        break;
-
       case 'pause':
       case 'stop':
-        (targetDevice as any).status.playing = false;
-        detail = '已发送暂停/停止指令';
+      case 'toggle': {
+        const isPlayAction = action === 'play' || (action === 'toggle' && !(targetDevice as any).status.playing);
         if (queueEngine.getStatus().targetDid === targetDevice.did) {
-          queueEngine.pause();
-        }
-        await dispatchAction(
-          'player_play_operation', ['pause'],
-          3, 1, [],
-          { path: 'mediaplayer', method: 'player_play_operation', msg: { action: 'pause' } }
-        );
-        break;
-
-      case 'toggle':
-        const nextState = !(targetDevice as any).status.playing;
-        (targetDevice as any).status.playing = nextState;
-        detail = nextState ? '已发送播放指令' : '已发送暂停指令';
-        if (queueEngine.getStatus().targetDid === targetDevice.did) {
-          if (nextState) queueEngine.resume();
+          if (isPlayAction) queueEngine.resume();
           else queueEngine.pause();
         }
-        await dispatchAction(
-          'player_play_operation', [nextState ? 'play' : 'pause'],
-          3, nextState ? 2 : 1, [],
-          { path: 'mediaplayer', method: 'player_play_operation', msg: { action: nextState ? 'play' : 'pause' } }
-        );
+        const opRes = await xiaomiAdapter.setPlaybackOperation(targetDevice, action, callMinaFn, sendMiioFn, miotConfig);
+        opSuccess = opRes.success;
+        opProtocol = opRes.protocol || '';
+        detail = opRes.message;
         break;
+      }
 
       case 'next': {
-        detail = '已切换至下一首';
         const nextRes = await queueEngine.next(true, targetDevice.did);
-        if (!nextRes.success || !nextRes.song) {
-          await dispatchAction(
-            'player_play_operation', ['next'],
-            3, 3, [],
-            { path: 'mediaplayer', method: 'player_play_operation', msg: { action: 'next' } }
-          );
+        if (nextRes.success && nextRes.song) {
+          opSuccess = true;
+          opProtocol = 'QueueEngine';
+          detail = '已切换至下一首';
         } else {
-          cloudResult = { success: true };
+          const opRes = await xiaomiAdapter.setPlaybackOperation(targetDevice, 'next', callMinaFn, sendMiioFn, miotConfig);
+          opSuccess = opRes.success;
+          opProtocol = opRes.protocol || '';
+          detail = opRes.message;
         }
         break;
       }
 
       case 'prev': {
-        detail = '已切换至上一首';
         const prevRes = await queueEngine.prev(targetDevice.did);
-        if (!prevRes.success || !prevRes.song) {
-          await dispatchAction(
-            'player_play_operation', ['prev'],
-            3, 4, [],
-            { path: 'mediaplayer', method: 'player_play_operation', msg: { action: 'prev' } }
-          );
+        if (prevRes.success && prevRes.song) {
+          opSuccess = true;
+          opProtocol = 'QueueEngine';
+          detail = '已切换至上一首';
         } else {
-          cloudResult = { success: true };
+          const opRes = await xiaomiAdapter.setPlaybackOperation(targetDevice, 'prev', callMinaFn, sendMiioFn, miotConfig);
+          opSuccess = opRes.success;
+          opProtocol = opRes.protocol || '';
+          detail = opRes.message;
         }
         break;
       }
 
       case 'seek': {
         const seekSec = Math.max(0, Math.floor(Number(value) || 0));
-        (targetDevice as any).status.currentPosition = seekSec;
-        detail = `已跳转播放进度至 ${seekSec}s`;
         const seekRes = await queueEngine.seek(seekSec, targetDevice.did);
-        if (seekRes.success) {
-          cloudResult = { success: true };
+        opSuccess = Boolean(seekRes.success);
+        opProtocol = 'QueueEngine';
+        if (opSuccess) {
+          (targetDevice as any).status.currentPosition = seekSec;
+          detail = `已跳转播放进度至 ${seekSec}s`;
+        } else {
+          detail = (seekRes as any).error || '进度跳转失败';
         }
         break;
       }
 
-      case 'volume':
-        const vol = Math.max(0, Math.min(100, Number(value) || 45));
-        (targetDevice as any).status.volume = vol;
-        detail = `已调节音量至 ${vol}%`;
-        await dispatchProperty(
-          'set_volume', [vol],
-          2, 1, vol,
-          { path: 'mediaplayer', method: 'player_set_volume', msg: { volume: vol } }
-        );
+      case 'volume': {
+        const parsedVol = Number(value);
+        const vol = Number.isFinite(parsedVol) ? Math.max(0, Math.min(100, Math.round(parsedVol))) : 45;
+        const volRes = await xiaomiAdapter.setVolume(targetDevice, vol, callMinaFn, sendMiioFn, miotConfig);
+        opSuccess = volRes.success;
+        opProtocol = volRes.protocol || '';
+        detail = volRes.message;
         break;
+      }
 
-      case 'mute':
+      case 'mute': {
         const isMuted = Boolean(value);
-        (targetDevice as any).status.muted = isMuted;
-        detail = isMuted ? '已开启静音' : '已解除静音';
-        await dispatchProperty(
-          'set_mute', [isMuted],
-          2, 2, isMuted,
-          { path: 'mediaplayer', method: 'player_set_volume', msg: { volume: isMuted ? 0 : ((targetDevice as any).status.volume || 40) } }
-        );
+        const muteRes = await xiaomiAdapter.setMute(targetDevice, isMuted, callMinaFn, sendMiioFn, miotConfig);
+        opSuccess = muteRes.success;
+        opProtocol = muteRes.protocol || '';
+        detail = muteRes.message;
         break;
+      }
 
       default:
         return res.status(400).json({ error: `不支持的控制指令: ${action}` });
     }
 
-    (targetDevice as any).status.updatedAt = new Date().toISOString();
-    deviceRepository.addOrUpdateDevice(targetDevice as any);
+    const latestDevice = deviceRepository.getDeviceByDid(targetDevice.did) || targetDevice;
+    if (opSuccess) {
+      adaptiveHeartbeatEngine.notifyDeviceActivity(targetDevice.did);
+    }
 
     addCastLog({
       id: `log-${Date.now()}`,
       timestamp: new Date().toLocaleTimeString(),
-      type: 'control',
+      type: opSuccess ? 'control' : 'error',
       message: `${targetDevice.name}: ${detail}`,
-      detail: cloudResult?.success ? '✓ 云端 MIoT 执行成功' : (localMiioResult?.success ? '✓ 局域网协议响应' : '已发送控制请求'),
-      success: true
+      detail: opSuccess ? `✓ ${opProtocol || '协议'} 执行成功` : `✕ 控制指令 [${action}] 未获音箱响应`,
+      success: opSuccess,
+      did: targetDevice.did,
+      ip: targetDevice.ip,
+      model: targetDevice.model,
+      protocol: opProtocol || undefined
     });
+
+    if (!opSuccess) {
+      return res.status(502).json({
+        success: false,
+        action,
+        error: detail,
+        message: detail,
+        device: sanitizeDevice(latestDevice)
+      });
+    }
 
     res.json({
       success: true,
       action,
+      protocol: opProtocol,
       message: detail,
-      device: sanitizeDevice(targetDevice)
+      device: sanitizeDevice(latestDevice)
     });
   });
 
@@ -1864,7 +1762,8 @@ export function createMiotRouter(options: MiotRouterOptions): Router {
             message: castRes.success ? (castRes.message || '已成功串流') : (castRes.error || '串流未响应')
           });
         } else if (action === 'volume') {
-          const volVal = Math.max(0, Math.min(100, Number(volume) || 45));
+          const parsedVol = Number(volume);
+          const volVal = Number.isFinite(parsedVol) ? Math.max(0, Math.min(100, Math.round(parsedVol))) : 45;
           const volRes = await xiaomiAdapter.setVolume(
             dev,
             volVal,
@@ -1872,21 +1771,23 @@ export function createMiotRouter(options: MiotRouterOptions): Router {
             (ip, token, method, params, timeoutMs) => sendMiioCommand(ip, token, method, params, timeoutMs || 2500),
             miotConfig
           );
-          if ((dev as any).status) (dev as any).status.volume = volVal;
-          deviceRepository.addOrUpdateDevice(dev as any);
+          if (volRes.success && (dev as any).status) (dev as any).status.volume = volVal;
+          if (volRes.success) deviceRepository.addOrUpdateDevice(dev as any);
           results.push({ did, name: devName, success: volRes.success, message: volRes.success ? `音量已调整为 ${volVal}%` : '音量指令未响应' });
         } else {
-          const isPlay = action === 'play';
+          const targetOp: 'play' | 'pause' | 'stop' =
+            action === 'play' ? 'play' : action === 'stop' ? 'stop' : 'pause';
           const opRes = await xiaomiAdapter.setPlaybackOperation(
             dev,
-            isPlay ? 'play' : 'pause',
+            targetOp,
             (path, method, msg, tDid, retry) => callMinaCloudApi(path, method, msg, tDid, retry, miotConfig, setMiotConfig),
             (ip, token, method, params, timeoutMs) => sendMiioCommand(ip, token, method, params, timeoutMs || 2500),
             miotConfig
           );
-          if ((dev as any).status) (dev as any).status.playing = isPlay;
-          deviceRepository.addOrUpdateDevice(dev as any);
-          results.push({ did, name: devName, success: opRes.success, message: opRes.success ? (isPlay ? '已同步播放' : '已同步暂停') : '播控指令未响应' });
+          if (opRes.success && (dev as any).status) (dev as any).status.playing = targetOp === 'play';
+          if (opRes.success) deviceRepository.addOrUpdateDevice(dev as any);
+          const okMsg = targetOp === 'play' ? '已同步播放' : targetOp === 'stop' ? '已同步停止' : '已同步暂停';
+          results.push({ did, name: devName, success: opRes.success, message: opRes.success ? okMsg : '播控指令未响应' });
         }
       } catch (err: any) {
         results.push({ did, name: devName, success: false, message: err.message || '指令发送异常' });

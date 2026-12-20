@@ -1,6 +1,6 @@
 import { XiaomiDevice, DeviceManager, deviceManager } from './deviceManager.js';
 import { dlnaEngine } from '../dlnaEngine.js';
-import { miotRpcEngine } from '../miotRpc.js';
+import { miotRpcEngine, buildMiotCloudAuth } from '../miotRpc.js';
 import { minaWsClient } from '../minaWebSocket.js';
 import { castPipelineManager } from './strategies/castPipelineManager.js';
 import { CastContext } from './strategies/castStrategy.js';
@@ -269,6 +269,23 @@ export class XiaomiAdapter {
     return result;
   }
 
+  private isXiaoaiAccountActive(miotConfig: any): boolean {
+    const activeMicoToken = miotConfig?.micoServiceToken || (miotConfig?.isMicoValid ? miotConfig?.serviceToken : undefined);
+    return Boolean(
+      (activeMicoToken && (miotConfig?.userId || miotConfig?.miUser)) ||
+      (miotConfig?.passToken && (miotConfig?.userId || miotConfig?.miUser)) ||
+      (miotConfig?.isLoggedIn && (activeMicoToken || miotConfig?.passToken))
+    );
+  }
+
+  private isMiotRpcSuccess(res: any): boolean {
+    if (!res || res.code !== 0) return false;
+    if (res.result && typeof res.result.code === 'number' && res.result.code !== 0) {
+      return false;
+    }
+    return true;
+  }
+
   /**
    * Media Playback Controls (play / pause / stop / next / prev / toggle)
    */
@@ -278,32 +295,35 @@ export class XiaomiAdapter {
     callMinaCloudApiFn: (path: string, method: string, message: any, deviceId?: string, retryCount?: number) => Promise<any>,
     sendMiioCommandFn: (ip: string, token: string, method: string, params: any, timeoutMs?: number) => Promise<any>,
     miotConfig: any
-  ): Promise<{ success: boolean; message: string; details?: any }> {
-    const activeMicoToken = miotConfig?.micoServiceToken || (miotConfig?.isMicoValid ? miotConfig?.serviceToken : undefined);
-    const isXiaoaiAccountActive = Boolean(
-      (activeMicoToken && (miotConfig?.userId || miotConfig?.miUser)) ||
-      (miotConfig?.passToken && (miotConfig?.userId || miotConfig?.miUser)) ||
-      (miotConfig?.isLoggedIn && (activeMicoToken || miotConfig?.passToken))
-    );
+  ): Promise<{ success: boolean; message: string; protocol?: string; details?: any }> {
+    const effectiveOp: 'play' | 'pause' | 'stop' | 'next' | 'prev' =
+      operation === 'toggle'
+        ? (targetDevice.isPlaying || (targetDevice as any).status?.playing ? 'pause' : 'play')
+        : operation;
+
+    const updatePlayStateIfNeeded = () => {
+      if (effectiveOp === 'pause' || effectiveOp === 'stop') {
+        this.deviceManager.updatePlaybackState(targetDevice.did, false);
+      } else if (effectiveOp === 'play') {
+        this.deviceManager.updatePlaybackState(targetDevice.did, true);
+      }
+    };
 
     // 1. Mina Cloud UBUS
-    if (isXiaoaiAccountActive) {
+    if (this.isXiaoaiAccountActive(miotConfig)) {
       try {
         const res = await callMinaCloudApiFn(
           'mediaplayer',
           'player_play_operation',
-          { action: operation, media: 'app_ios' },
+          { action: effectiveOp, media: 'app_ios' },
           targetDevice.did
         );
         if (res?.success) {
-          if (operation === 'pause' || operation === 'stop') {
-            this.deviceManager.updatePlaybackState(targetDevice.did, false);
-          } else if (operation === 'play') {
-            this.deviceManager.updatePlaybackState(targetDevice.did, true);
-          }
+          updatePlayStateIfNeeded();
           return {
             success: true,
-            message: `已发送控制指令【${operation}】至【${targetDevice.name}】`,
+            protocol: 'Mina Cloud UBUS',
+            message: `已发送控制指令【${effectiveOp}】至【${targetDevice.name}】`,
             details: res
           };
         }
@@ -318,14 +338,16 @@ export class XiaomiAdapter {
         const localRes = await sendMiioCommandFn(
           targetDevice.ip,
           targetDevice.token,
-          `set_${operation}`,
+          `set_${effectiveOp}`,
           [],
           2000
         );
         if (localRes?.result === 'ok' || localRes?.success) {
+          updatePlayStateIfNeeded();
           return {
             success: true,
-            message: `已通过 miIO 发送控制指令【${operation}】至【${targetDevice.name}】`,
+            protocol: 'miIO LAN',
+            message: `已通过 miIO 发送控制指令【${effectiveOp}】至【${targetDevice.name}】`,
             details: localRes
           };
         }
@@ -334,30 +356,60 @@ export class XiaomiAdapter {
       }
     }
 
-    // 3. DLNA transport control
-    if (targetDevice.ip) {
+    // 3. DLNA transport control (prefer local LAN before cloud MIoT when IP is present)
+    if (targetDevice.ip && (effectiveOp === 'pause' || effectiveOp === 'play' || effectiveOp === 'stop')) {
       try {
-        if (operation === 'pause') {
-          await dlnaEngine.pause(targetDevice.ip);
-          this.deviceManager.updatePlaybackState(targetDevice.did, false);
-          return { success: true, message: `已通过 DLNA 暂停【${targetDevice.name}】` };
-        } else if (operation === 'play') {
-          await dlnaEngine.play(targetDevice.ip);
-          this.deviceManager.updatePlaybackState(targetDevice.did, true);
-          return { success: true, message: `已通过 DLNA 恢复【${targetDevice.name}】播放` };
-        } else if (operation === 'stop') {
-          await dlnaEngine.stop(targetDevice.ip);
-          this.deviceManager.updatePlaybackState(targetDevice.did, false);
-          return { success: true, message: `已通过 DLNA 停止【${targetDevice.name}】播放` };
+        const dlnaRes =
+          effectiveOp === 'pause'
+            ? await dlnaEngine.pause(targetDevice.ip)
+            : effectiveOp === 'play'
+              ? await dlnaEngine.play(targetDevice.ip)
+              : await dlnaEngine.stop(targetDevice.ip);
+
+        if (dlnaRes?.success) {
+          updatePlayStateIfNeeded();
+          const verb = effectiveOp === 'pause' ? '暂停' : effectiveOp === 'play' ? '恢复' : '停止';
+          return {
+            success: true,
+            protocol: 'DLNA',
+            message: `已通过 DLNA ${verb}【${targetDevice.name}】`,
+            details: dlnaRes
+          };
         }
       } catch (dlnaErr: any) {
         console.warn('[XiaomiAdapter] DLNA operation error:', dlnaErr.message);
       }
     }
 
+    // 4. MIoT Cloud Spec fallback (siid=3: 1=pause, 2=play, 3=next, 4=prev)
+    const miotAuth = buildMiotCloudAuth(miotConfig);
+    if (miotConfig?.isLoggedIn && miotAuth) {
+      const aiidMap: Record<'play' | 'pause' | 'stop' | 'next' | 'prev', number> = {
+        pause: 1,
+        stop: 1,
+        play: 2,
+        next: 3,
+        prev: 4
+      };
+      try {
+        const rpcRes = await miotRpcEngine.executeAction(targetDevice, 3, aiidMap[effectiveOp], [], miotAuth);
+        if (this.isMiotRpcSuccess(rpcRes)) {
+          updatePlayStateIfNeeded();
+          return {
+            success: true,
+            protocol: 'MIoT Cloud Spec',
+            message: `已通过 MIoT 云端发送控制指令【${effectiveOp}】至【${targetDevice.name}】`,
+            details: rpcRes
+          };
+        }
+      } catch (miotErr: any) {
+        console.warn('[XiaomiAdapter] MIoT operation error:', miotErr.message);
+      }
+    }
+
     return {
       success: false,
-      message: `控制指令【${operation}】发送失败，音箱未响应。`
+      message: `控制指令【${effectiveOp}】发送失败，音箱未响应。`
     };
   }
 
@@ -370,16 +422,10 @@ export class XiaomiAdapter {
     callMinaCloudApiFn: (path: string, method: string, message: any, deviceId?: string, retryCount?: number) => Promise<any>,
     sendMiioCommandFn: (ip: string, token: string, method: string, params: any, timeoutMs?: number) => Promise<any>,
     miotConfig: any
-  ): Promise<{ success: boolean; message: string; details?: any }> {
+  ): Promise<{ success: boolean; message: string; protocol?: string; details?: any }> {
     const clampedVol = Math.max(0, Math.min(100, Math.round(volume)));
-    const activeMicoToken = miotConfig?.micoServiceToken || (miotConfig?.isMicoValid ? miotConfig?.serviceToken : undefined);
-    const isXiaoaiAccountActive = Boolean(
-      (activeMicoToken && (miotConfig?.userId || miotConfig?.miUser)) ||
-      (miotConfig?.passToken && (miotConfig?.userId || miotConfig?.miUser)) ||
-      (miotConfig?.isLoggedIn && (activeMicoToken || miotConfig?.passToken))
-    );
 
-    if (isXiaoaiAccountActive) {
+    if (this.isXiaoaiAccountActive(miotConfig)) {
       try {
         const res = await callMinaCloudApiFn(
           'mediaplayer',
@@ -391,6 +437,7 @@ export class XiaomiAdapter {
           this.deviceManager.updatePlaybackState(targetDevice.did, targetDevice.isPlaying || false, undefined, clampedVol);
           return {
             success: true,
+            protocol: 'Mina Cloud UBUS',
             message: `已将【${targetDevice.name}】音量设置为 ${clampedVol}%`,
             details: res
           };
@@ -413,6 +460,7 @@ export class XiaomiAdapter {
           this.deviceManager.updatePlaybackState(targetDevice.did, targetDevice.isPlaying || false, undefined, clampedVol);
           return {
             success: true,
+            protocol: 'miIO LAN',
             message: `已通过 miIO 设置音量为 ${clampedVol}%`,
             details: localRes
           };
@@ -429,8 +477,25 @@ export class XiaomiAdapter {
           this.deviceManager.updatePlaybackState(targetDevice.did, targetDevice.isPlaying || false, undefined, clampedVol);
           return {
             success: true,
+            protocol: 'DLNA',
             message: `已通过 DLNA 设置音量为 ${clampedVol}%`,
             details: dlnaRes
+          };
+        }
+      } catch {}
+    }
+
+    const miotAuth = buildMiotCloudAuth(miotConfig);
+    if (miotConfig?.isLoggedIn && miotAuth) {
+      try {
+        const rpcRes = await miotRpcEngine.setProperty(targetDevice, 2, 1, clampedVol, miotAuth);
+        if (this.isMiotRpcSuccess(rpcRes)) {
+          this.deviceManager.updatePlaybackState(targetDevice.did, targetDevice.isPlaying || false, undefined, clampedVol);
+          return {
+            success: true,
+            protocol: 'MIoT Cloud Spec',
+            message: `已通过 MIoT 云端设置音量为 ${clampedVol}%`,
+            details: rpcRes
           };
         }
       } catch {}
@@ -439,6 +504,75 @@ export class XiaomiAdapter {
     return {
       success: false,
       message: `音量设置指令发送失败`
+    };
+  }
+
+  /**
+   * Mute / Unmute Hardware Speaker
+   */
+  public async setMute(
+    targetDevice: XiaomiDevice,
+    muted: boolean,
+    callMinaCloudApiFn: (path: string, method: string, message: any, deviceId?: string, retryCount?: number) => Promise<any>,
+    sendMiioCommandFn: (ip: string, token: string, method: string, params: any, timeoutMs?: number) => Promise<any>,
+    miotConfig: any
+  ): Promise<{ success: boolean; message: string; protocol?: string; details?: any }> {
+    const restoreVol = Math.max(1, Number((targetDevice as any).status?.volume ?? targetDevice.currentVolume ?? 40) || 40);
+
+    if (this.isXiaoaiAccountActive(miotConfig)) {
+      try {
+        const res = await callMinaCloudApiFn(
+          'mediaplayer',
+          'player_set_volume',
+          { volume: muted ? 0 : restoreVol },
+          targetDevice.did
+        );
+        if (res?.success) {
+          this.deviceManager.updateDevice(targetDevice.did, { status: { ...(targetDevice as any).status, muted } } as any);
+          return {
+            success: true,
+            protocol: 'Mina Cloud UBUS',
+            message: muted ? '已开启静音' : '已解除静音',
+            details: res
+          };
+        }
+      } catch {}
+    }
+
+    if (targetDevice.ip && targetDevice.token) {
+      try {
+        const localRes = await sendMiioCommandFn(targetDevice.ip, targetDevice.token, 'set_mute', [muted], 2000);
+        if (localRes?.result === 'ok' || localRes?.success) {
+          this.deviceManager.updateDevice(targetDevice.did, { status: { ...(targetDevice as any).status, muted } } as any);
+          return {
+            success: true,
+            protocol: 'miIO LAN',
+            message: muted ? '已开启静音' : '已解除静音',
+            details: localRes
+          };
+        }
+      } catch {}
+    }
+
+    const miotAuth = buildMiotCloudAuth(miotConfig);
+    if (miotConfig?.isLoggedIn && miotAuth) {
+      try {
+        const rpcRes = await miotRpcEngine.setProperty(targetDevice, 2, 2, muted, miotAuth);
+        if (this.isMiotRpcSuccess(rpcRes)) {
+          this.deviceManager.updateDevice(targetDevice.did, { status: { ...(targetDevice as any).status, muted } } as any);
+          return {
+            success: true,
+            protocol: 'MIoT Cloud Spec',
+            message: muted ? '已开启静音' : '已解除静音',
+            details: rpcRes
+          };
+        }
+      } catch {}
+    }
+
+    return {
+      success: false,
+      message: muted ? '开启静音失败，音箱未响应' : '解除静音失败，音箱未响应'
     };
   }
 }

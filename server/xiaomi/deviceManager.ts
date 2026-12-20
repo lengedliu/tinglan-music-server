@@ -82,7 +82,7 @@ export class DeviceManager {
       ...(dev as any).status
     };
     if (updates.isPlaying !== undefined) nextStatus.playing = updates.isPlaying;
-    if (updates.currentVolume !== undefined && updates.currentVolume > 0) nextStatus.volume = updates.currentVolume;
+    if (updates.currentVolume !== undefined && updates.currentVolume >= 0) nextStatus.volume = updates.currentVolume;
     if (updates.currentTrack !== undefined && updates.currentTrack) nextStatus.currentTitle = updates.currentTrack;
     nextStatus.updatedAt = new Date().toISOString();
 
@@ -97,14 +97,14 @@ export class DeviceManager {
     if (dev) {
       const nextStatus = {
         playing: isPlaying,
-        volume: volume !== undefined && volume > 0 ? volume : ((dev as any).status?.volume ?? 45),
+        volume: volume !== undefined && volume >= 0 ? volume : ((dev as any).status?.volume ?? 45),
         muted: (dev as any).status?.muted ?? false,
         ...(dev as any).status,
         updatedAt: new Date().toISOString()
       };
       nextStatus.playing = isPlaying;
       if (trackName !== undefined && trackName) nextStatus.currentTitle = trackName;
-      if (volume !== undefined && volume > 0) nextStatus.volume = volume;
+      if (volume !== undefined && volume >= 0) nextStatus.volume = volume;
 
       const updates: any = { isPlaying, status: nextStatus };
       if (trackName !== undefined) updates.currentTrack = trackName;

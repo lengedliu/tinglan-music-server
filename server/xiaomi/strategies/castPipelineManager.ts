@@ -31,6 +31,7 @@ export class CastPipelineManager {
   private strategies: ICastStrategy[] = [];
   private profilesFile: string;
   private deviceProfiles: Map<string, DeviceStrategyProfile> = new Map();
+  private strategyFailures: Map<string, { failStreak: number; degradedUntil?: number }> = new Map();
 
   constructor(dataDir?: string) {
     this.strategies = [
@@ -142,6 +143,7 @@ export class CastPipelineManager {
     existing.lastSuccessTime = Date.now();
     existing.failStreak = 0;
     existing.degradedUntil = undefined;
+    this.strategyFailures.delete(`${deviceId}::${strategyName}`);
     existing.totalCalls = (existing.totalCalls || 0) + 1;
     existing.successCount = (existing.successCount || 0) + 1;
     if (latencyMs !== undefined) {
@@ -167,16 +169,29 @@ export class CastPipelineManager {
   }
 
   public recordStrategyFailure(deviceId: string, strategyName: string, errorMsg?: string) {
+    const key = `${deviceId}::${strategyName}`;
+    const stratState = this.strategyFailures.get(key) || { failStreak: 0 };
+    stratState.failStreak += 1;
+    if (stratState.failStreak >= 2) {
+      stratState.degradedUntil = Date.now() + 5 * 60 * 1000;
+    }
+    this.strategyFailures.set(key, stratState);
+
     const profile = this.deviceProfiles.get(deviceId);
     if (!profile) return;
     profile.totalCalls = (profile.totalCalls || 0) + 1;
     profile.failCount = (profile.failCount || 0) + 1;
-    profile.failStreak = (profile.failStreak || 0) + 1;
     profile.lastError = errorMsg || 'Strategy execution failed';
-    if (profile.failStreak >= 2) {
-      profile.degradedUntil = Date.now() + 5 * 60 * 1000;
-      console.warn(`[CastPipelineManager] ⚠️ Device [${deviceId}] fast-path [${strategyName}] degraded for 5m due to ${profile.failStreak} consecutive failures.`);
+
+    // Only degrade the device's fast-path profile when the preferred strategy itself fails
+    if (strategyName === profile.preferredStrategy) {
+      profile.failStreak = stratState.failStreak;
+      if (stratState.degradedUntil) {
+        profile.degradedUntil = stratState.degradedUntil;
+        console.warn(`[CastPipelineManager] ⚠️ Device [${deviceId}] fast-path [${strategyName}] degraded for 5m due to ${profile.failStreak} consecutive failures.`);
+      }
     }
+
     const ratio = profile.totalCalls > 0 ? (profile.successCount / profile.totalCalls) : 0.5;
     profile.healthScore = Math.min(100, Math.max(5, Math.round(ratio * 100 - profile.failStreak * 12)));
     this.persistProfiles();
@@ -188,7 +203,7 @@ export class CastPipelineManager {
       deviceModel: profile.model,
       protocol: strategyName,
       errorMsg,
-      isFallback: true
+      isFallback: strategyName !== profile.preferredStrategy
     });
   }
 
@@ -215,6 +230,7 @@ export class CastPipelineManager {
       console.log(`[CastPipelineManager] 🩺 Self-Healing: Degradation cooldown expired for "${ctx.targetDevice.name}" (${devId}). Re-probing fast-path [${profile.preferredStrategy}].`);
       profile.degradedUntil = undefined;
       profile.failStreak = 0;
+      this.strategyFailures.delete(`${devId}::${profile.preferredStrategy}`);
       this.persistProfiles();
     }
 
@@ -256,7 +272,7 @@ export class CastPipelineManager {
         modelLower.includes('l15a') ||
         modelLower.includes('l16a');
 
-      if (isKnownXiaoAiWithoutDlna && ctx.miotConfig?.micoServiceToken) {
+      if (isKnownXiaoAiWithoutDlna && (ctx.miotConfig?.micoServiceToken || ctx.miotConfig?.serviceToken)) {
         const minaIdx = applicable.findIndex((s) => s.name === 'Mina_Cloud_UBUS');
         if (minaIdx > 0) {
           const [mina] = applicable.splice(minaIdx, 1);

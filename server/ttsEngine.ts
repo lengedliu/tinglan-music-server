@@ -244,6 +244,14 @@ export class TtsEngine {
       }
     }
 
+    const isMiotRpcSuccess = (res: any): boolean => {
+      if (!res || res.code !== 0) return false;
+      if (res.result && typeof res.result.code === 'number' && res.result.code !== 0) {
+        return false;
+      }
+      return true;
+    };
+
     // ----------------------------------------------------
     // Channel 3: MIoT Spec Cloud Action (play-text / execute-text)
     // ----------------------------------------------------
@@ -252,7 +260,7 @@ export class TtsEngine {
       try {
         // Action 1: siid 5, aiid 1 (Intelligent Speaker: play-text [text, 0] where 0 is voice enabled)
         let rpcRes = await miotRpcEngine.executeAction(targetDevice, 5, 1, [cleanText, 0], cloudAuth);
-        if (rpcRes.code === 0) {
+        if (isMiotRpcSuccess(rpcRes)) {
           return {
             success: true,
             channel: 'MIoT 智能语音服务 (siid:5, aiid:1 [text, 0])',
@@ -263,7 +271,7 @@ export class TtsEngine {
 
         // Action 1-alt: siid 5, aiid 1 (Intelligent Speaker: play-text [text])
         rpcRes = await miotRpcEngine.executeAction(targetDevice, 5, 1, [cleanText], cloudAuth);
-        if (rpcRes.code === 0) {
+        if (isMiotRpcSuccess(rpcRes)) {
           return {
             success: true,
             channel: 'MIoT 智能语音服务 (siid:5, aiid:1 [text])',
@@ -274,7 +282,7 @@ export class TtsEngine {
 
         // Action 2: siid 5, aiid 3 (Intelligent Speaker: text-to-speech [text, 0])
         rpcRes = await miotRpcEngine.executeAction(targetDevice, 5, 3, [cleanText, 0], cloudAuth);
-        if (rpcRes.code === 0) {
+        if (isMiotRpcSuccess(rpcRes)) {
           return {
             success: true,
             channel: 'MIoT 语音合成服务 (siid:5, aiid:3)',
@@ -288,7 +296,7 @@ export class TtsEngine {
         if (!forSongCast) {
           // Action 3: siid 5, aiid 4 (Intelligent Speaker: execute-text [text, 0])
           rpcRes = await miotRpcEngine.executeAction(targetDevice, 5, 4, [cleanText, 0], cloudAuth);
-          if (rpcRes.code === 0) {
+          if (isMiotRpcSuccess(rpcRes)) {
             return {
               success: true,
               channel: 'MIoT 智能指令执行 (siid:5, aiid:4)',
@@ -299,7 +307,7 @@ export class TtsEngine {
 
           // Action 4: siid 5, aiid 5 (Intelligent Speaker: execute-text [text, 0] -> 0 is voiced!)
           rpcRes = await miotRpcEngine.executeAction(targetDevice, 5, 5, [cleanText, 0], cloudAuth);
-          if (rpcRes.code === 0) {
+          if (isMiotRpcSuccess(rpcRes)) {
             return {
               success: true,
               channel: 'MIoT 智能执行有声播报 (siid:5, aiid:5)',
@@ -311,7 +319,7 @@ export class TtsEngine {
 
         // Action 5: siid 7, aiid 1 (Speaker: play-text [text])
         rpcRes = await miotRpcEngine.executeAction(targetDevice, 7, 1, [cleanText], cloudAuth);
-        if (rpcRes.code === 0) {
+        if (isMiotRpcSuccess(rpcRes)) {
           return {
             success: true,
             channel: 'MIoT 扬声器服务 (siid:7, aiid:1)',
@@ -322,7 +330,7 @@ export class TtsEngine {
 
         // Action 6: siid 8, aiid 1 (Speaker: play-text alternate)
         rpcRes = await miotRpcEngine.executeAction(targetDevice, 8, 1, [cleanText], cloudAuth);
-        if (rpcRes.code === 0) {
+        if (isMiotRpcSuccess(rpcRes)) {
           return {
             success: true,
             channel: 'MIoT 扩展扬声器服务 (siid:8, aiid:1)',
@@ -364,32 +372,39 @@ export class TtsEngine {
           }
         }
 
-        // 2. Try MIoT playUrl (siid 3, aiid 1 / siid 2, aiid 1)
-        if (cloudAuth) {
-          let rpcRes = await miotRpcEngine.executeAction(targetDevice, 3, 1, [streamAudioUrl], cloudAuth);
-          if (rpcRes.code === 0) {
-            return {
-              success: true,
-              channel: '高清语音串流投播 (MIoT PlayUrl siid:3, aiid:1)',
-              details: { streamUrl: streamAudioUrl, rpcRes },
-              triedChannels
-            };
-          }
-
-          rpcRes = await miotRpcEngine.executeAction(targetDevice, 2, 1, [streamAudioUrl], cloudAuth);
-          if (rpcRes.code === 0) {
-            return {
-              success: true,
-              channel: '高清语音串流投播 (MIoT PlayUrl siid:2, aiid:1)',
-              details: { streamUrl: streamAudioUrl, rpcRes },
-              triedChannels
-            };
-          }
+        // 2. Try MIoT custom playUrl action via device spec (avoid calling siid=3,aiid=1 Play with a URL arg)
+        if (cloudAuth && targetDevice.model) {
+          try {
+            const specInfo = await miotRpcEngine.inspectDeviceMediaSpec(targetDevice.model);
+            if (specInfo.hasCustomPlayUrlAction && specInfo.playUrlAction) {
+              const rpcRes = await miotRpcEngine.executeAction(
+                targetDevice,
+                specInfo.playUrlAction.siid,
+                specInfo.playUrlAction.aiid,
+                [streamAudioUrl],
+                cloudAuth
+              );
+              if (isMiotRpcSuccess(rpcRes)) {
+                return {
+                  success: true,
+                  channel: `高清语音串流投播 (MIoT PlayUrl siid:${specInfo.playUrlAction.siid}, aiid:${specInfo.playUrlAction.aiid})`,
+                  details: { streamUrl: streamAudioUrl, rpcRes },
+                  triedChannels
+                };
+              }
+            }
+          } catch {}
         }
 
         // 3. Try Local miIO player_play_url if IP/token present
         if (targetDevice.token && targetDevice.ip) {
-          const miioPlayRes = await sendMiioCommandFn(targetDevice.ip, targetDevice.token, 'player_play_url', [streamAudioUrl], 2000);
+          const miioPlayRes = await sendMiioCommandFn(
+            targetDevice.ip,
+            targetDevice.token,
+            'player_play_url',
+            [{ url: streamAudioUrl, type: 1, media: 'app_ios' }],
+            2000
+          );
           if (miioPlayRes?.success) {
             return {
               success: true,

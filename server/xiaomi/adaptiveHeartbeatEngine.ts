@@ -44,6 +44,7 @@ export class AdaptiveHeartbeatEngine {
   private callMinaCloudApiFn?: (path: string, method: string, message: any, deviceId?: string) => Promise<any>;
   private sendMiioCommandFn?: (ip: string, token: string, method: string, params: any, timeoutMs?: number) => Promise<any>;
   private timer: NodeJS.Timeout | null = null;
+  private activeModeTimer: NodeJS.Timeout | null = null;
   private isRunning: boolean = false;
   private syncCallbacks: Set<StateSyncCallback> = new Set();
   private isHighFrequency: boolean = false;
@@ -81,6 +82,10 @@ export class AdaptiveHeartbeatEngine {
       clearTimeout(this.timer);
       this.timer = null;
     }
+    if (this.activeModeTimer) {
+      clearTimeout(this.activeModeTimer);
+      this.activeModeTimer = null;
+    }
     console.log('[AdaptiveHeartbeat] Smart Adaptive Heartbeat Engine stopped.');
   }
 
@@ -116,7 +121,12 @@ export class AdaptiveHeartbeatEngine {
       clearTimeout(this.timer);
       this.scheduleNextTick(300);
     }
-    setTimeout(() => {
+    if (this.activeModeTimer) {
+      clearTimeout(this.activeModeTimer);
+      this.activeModeTimer = null;
+    }
+    this.activeModeTimer = setTimeout(() => {
+      this.activeModeTimer = null;
       // Re-evaluate if any device is still playing
       const devices = this.deviceManager.getAll();
       const hasPlaying = devices.some((d) => d.isPlaying);
@@ -274,6 +284,7 @@ export class AdaptiveHeartbeatEngine {
         try {
           const cloudRes = await this.callMinaCloudApiFn('mediaplayer', 'player_get_play_status', {}, device.did);
           if (cloudRes?.success) {
+            xiaomiCircuitBreaker.recordSuccess();
             isOnline = true;
             activeProtocol = 'MINA_CLOUD';
             const info = cloudRes.data?.info;
@@ -281,8 +292,16 @@ export class AdaptiveHeartbeatEngine {
               isPlaying = info.status === 1 || info.status === 'play';
               if (info.volume !== undefined) volume = info.volume;
             }
+          } else {
+            xiaomiCircuitBreaker.recordFailure(
+              cloudRes?.error || 'Heartbeat Mina probe failed',
+              cloudRes?.statusCode,
+              cloudRes?.raw
+            );
           }
-        } catch {}
+        } catch (err: any) {
+          xiaomiCircuitBreaker.recordFailure(err?.message || 'Heartbeat Mina probe exception');
+        }
       } else {
         // Circuit breaker OPEN: safely skip cloud probing to prevent account locks and allow recovery
       }

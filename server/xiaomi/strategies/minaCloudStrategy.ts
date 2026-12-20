@@ -101,7 +101,7 @@ export class MinaCloudCastStrategy implements ICastStrategy {
         }
 
         // Sub-fallback: type 2
-        ubusRes = await callMinaCloudApiFn('mediaplayer', 'player_play_url', { url: streamUrl, type: 2, media: 'app_ios' }, targetDevice.did);
+        ubusRes = await callMinaCloudApiFn('mediaplayer', 'player_play_url', { url: streamUrl, type: 2, media: 'app_ios' }, targetMinaId);
         if (ubusRes?.success) {
           steps.push({
             timestamp: nowStr(),

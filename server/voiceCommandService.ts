@@ -1126,9 +1126,33 @@ export class VoiceCommandService {
 
     // =========================================================================
     // Tier 1: Fast Non-Music Guardrail (智能家居与日常问答 0ms 零干扰放行)
-    // Ensures home automation (lights, AC, curtains, vacuum), weather, alarms,
+    // Ensures home automation (lights, AC, curtains, TV, vacuum), weather, alarms,
     // and daily tools are NEVER hijacked by private music services or AI models!
     // =========================================================================
+    const hasStrongMusicIntent = /(音乐|歌曲|歌单|电台|专辑|歌手|原唱|周杰伦|放一首|来一首|放首歌|歌词|唱的歌|纯音乐|轻音乐|下载歌曲|离线下载)/.test(rawQuery);
+    const hasApplianceKeyword = /(电视机|电视|投影仪|幕布|扫地机器人|扫地机|吸尘器|洗地机|空调|新风|加湿器|除湿机|空气净化器|净化器|窗帘|纱帘|百叶窗|电风扇|吊扇|风扇|电热水器|热水器|饮水机|净水器|电饭煲|微波炉|烤箱|油烟机|洗碗机|洗衣机|烘干机|门锁|摄像头|浴霸|暖风机|电热毯|取暖器|路由器|排插|插座|吸顶灯|台灯|吊灯|壁灯|夜灯|灯带|射灯|筒灯|客厅灯|卧室灯|厨房灯|卫生间灯|阳台灯)/.test(cleanQuery);
+
+    // Appliance-first bypass: e.g. "把电视暂停", "打开电视播放...", "停止扫地机清扫", "电视换下一个台", "让扫地机去扫地"
+    if (hasApplianceKeyword && !hasStrongMusicIntent) {
+      console.log(`[VoiceCommandService] 🏠 家电设备指令命中: “${rawQuery}”，100% 零干扰安全放行给小爱原生系统`);
+      this.addLog({
+        id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: Date.now(),
+        queryText: rawQuery,
+        matchedRuleId: 'rule_non_music_guardrail',
+        matchedRuleName: '米家智能家居/日常问答放行',
+        actionSummary: '非音乐指令 (智能家居设备控制)，已零干扰放行给小爱音箱原生系统处理',
+        status: 'ignored',
+        source,
+        deviceId,
+        deviceName,
+        slangApplied,
+        slangTerm: matchedSlangTerm,
+        missedReason: 'smart_home_control'
+      });
+      return { matched: false, summary: '非音乐指令 (智能家居设备控制)，已安全放行给小爱原生米家系统' };
+    }
+
     const isExplicitMusicWordPresent = (
       /(音乐|歌曲|歌单|电台|专辑|歌手|原唱|周杰伦|播放|放一首|来一首|放首歌|我想听|歌词|唱的歌|纯音乐|轻音乐|下载|离线|下载歌曲|帮我下载)/.test(rawQuery) ||
       /^(听|放|播|来首|搜|点|下)/.test(cleanQuery)
@@ -1139,8 +1163,8 @@ export class VoiceCommandService {
       const isSmartHomeControl = (
         // Open/close/control actions on household appliances/devices
         /^(打开|关闭|关掉|开一下|关一下|启动|停止|开启|关了|开了)(客厅|卧室|主卧|次卧|厨房|卫生间|阳台|玄关|走廊|过道|书房|餐厅|全屋|所有)?(灯|大灯|筒灯|射灯|灯带|夜灯|壁灯|吊灯|空调|电视|电视机|窗帘|纱帘|百叶窗|风扇|吊扇|电风扇|加湿器|除湿机|空气净化器|净化器|扫地机|扫地机器人|吸尘器|洗地机|插座|排插|开关|热水器|电热水器|饮水机|净水器|电饭煲|微波炉|烤箱|油烟机|洗碗机|洗衣机|烘干机|投影仪|幕布|摄像头|门锁|浴霸|暖风机|电热毯|取暖器|路由器|设备)$/.test(cleanQuery) ||
-        // Action sentences with device parameters (e.g. 把空调调到26度, 客厅灯调亮一点, 窗帘打开一半)
-        /^(把|将)?(客厅|卧室|厨房|空调|窗帘|风扇|灯|电视|加湿器|净化器|扫地机|插座|热水器).*(打开|关闭|关掉|开到|调到|升到|降到|调大|调小|调亮|调暗|设为|设置成|启动|停止|暂停扫地|回充|充电|去扫地|扫地|一半|全开|全关).*$/.test(cleanQuery) ||
+        // Action sentences with device parameters (e.g. 把空调调到26度, 客厅灯调亮一点, 窗帘打开一半, 让扫地机去扫地)
+        /^(把|将|让|叫)?(客厅|卧室|厨房|空调|窗帘|风扇|灯|电视|加湿器|净化器|扫地机|扫地机器人|插座|热水器).*(打开|关闭|关掉|开到|调到|升到|降到|调大|调小|调亮|调暗|设为|设置成|启动|停止|暂停|回充|充电|去扫地|扫地|清扫|一半|全开|全关|换台|下一个|上一个).*$/.test(cleanQuery) ||
         // Short direct device words
         /^(开灯|关灯|全开灯|全关灯|开空调|关空调|制冷模式|制热模式|除湿模式|送风模式|开风扇|关风扇|开窗帘|关窗帘|打开窗帘|关闭窗帘|扫地|去扫地|开始扫地|回去充电|暂停扫地|开电视|关电视|息屏|亮屏)$/.test(cleanQuery) ||
         // Smart scene modes
@@ -1313,9 +1337,13 @@ export class VoiceCommandService {
 
       const sortedPhrases = [...rule.triggerPhrases].sort((a, b) => b.length - a.length);
 
+      const ambiguousControlPhrases = new Set(['暂停', '停止', '安静', '下一个', '上一个']);
       const matchedPhrase = sortedPhrases.find(phrase => {
         const p = phrase.toLowerCase().trim();
         if (!p) return false;
+        if (rule.actionType === 'control_command' && ambiguousControlPhrases.has(p)) {
+          return cleanQuery === p || cleanQuery === `${p}吧` || cleanQuery === `${p}一下`;
+        }
         if (p.length === 1) {
           return cleanQuery.startsWith(p);
         }
